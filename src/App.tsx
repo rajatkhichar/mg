@@ -14,7 +14,8 @@ import NotFound from "./pages/NotFound";
 import SettingsPage from "./pages/SettingsPage";
 import SupportPage from "./pages/SupportPage";
 import ProviderOnboarding from "./pages/provider/ProviderOnboarding";
-import RoleSelection from "./pages/RoleSelection"; // Added based on new routes
+import RoleSelection from "./pages/RoleSelection";
+import PlaceholderPage from "./pages/PlaceholderPage";
 
 const queryClient = new QueryClient();
 
