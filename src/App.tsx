@@ -3,10 +3,9 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import { AppProvider, useApp } from "@/context/AppContext";
-import PlaceholderPage from './pages/PlaceholderPage';
+import { AppProvider } from "@/context/AppContext";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
-import Index from "./pages/Index";
+import { InstallAppPrompt } from "@/components/InstallAppPrompt";
 import UserHome from "./pages/user/UserHome";
 import ProviderDashboard from "./pages/provider/ProviderDashboard";
 import AdminDashboard from "./pages/admin/AdminDashboard";
@@ -15,6 +14,7 @@ import NotFound from "./pages/NotFound";
 import SettingsPage from "./pages/SettingsPage";
 import SupportPage from "./pages/SupportPage";
 import ProviderOnboarding from "./pages/provider/ProviderOnboarding";
+import RoleSelection from "./pages/RoleSelection"; // Added based on new routes
 
 const queryClient = new QueryClient();
 
@@ -31,36 +31,36 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!user) {
-    return <Navigate to="/" replace />; // Redirect to Role Selection (Index) if not logged in
+    return <Navigate to="/login" replace />; // Redirect to login if not logged in
   }
 
   return <>{children}</>;
 }
 
-// Redirects to Dashboard if already logged in (for Public Routes like Login/RoleSelection)
-function PublicRoute({ children }: { children: React.ReactNode }) {
-  const { user, isLoading } = useAuth();
-  const { userRole } = useApp(); // Get stored role to know where to redirect
+// PublicRoute is no longer needed with the new routing structure
+// function PublicRoute({ children }: { children: React.ReactNode }) {
+//   const { user, isLoading } = useAuth();
+//   const { userRole } = useApp(); // Get stored role to know where to redirect
 
-  if (isLoading) {
-    return null;
-  }
+//   if (isLoading) {
+//     return null;
+//   }
 
-  if (user) {
-    // Redirect based on role
-    if (userRole === 'provider') return <Navigate to="/provider/dashboard" replace />;
-    if (userRole === 'admin') return <Navigate to="/admin" replace />;
-    return <Navigate to="/user/home" replace />;
-  }
+//   if (user) {
+//     // Redirect based on role
+//     if (userRole === 'provider') return <Navigate to="/provider/dashboard" replace />;
+//     if (userRole === 'admin') return <Navigate to="/admin" replace />;
+//     return <Navigate to="/user/home" replace />;
+//   }
 
-  return <>{children}</>;
-}
+//   return <>{children}</>;
+// }
 
 const AppRoutes = () => (
   <Routes>
     {/* Public Routes - Accessible only if NOT logged in */}
-    <Route path="/" element={<PublicRoute><Index /></PublicRoute>} />
-    <Route path="/login" element={<PublicRoute><LoginPage /></PublicRoute>} />
+    <Route path="/" element={<Navigate to="/login" replace />} />
+    <Route path="/login" element={<LoginPage />} />
 
     {/* Protected Routes - Accessible only if logged in */}
     <Route path="/user/home" element={<ProtectedRoute><UserHome /></ProtectedRoute>} />
@@ -69,7 +69,6 @@ const AppRoutes = () => (
 
     <Route path="/provider/dashboard" element={
       <ProtectedRoute>
-        {/* We can add a check here or inside dashboard, but for now simple protection */}
         <ProviderDashboard />
       </ProtectedRoute>
     } />
@@ -80,6 +79,9 @@ const AppRoutes = () => (
     <Route path="/profile" element={<ProtectedRoute><PlaceholderPage title="Profile" /></ProtectedRoute>} />
     <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
     <Route path="/support" element={<ProtectedRoute><SupportPage /></ProtectedRoute>} />
+
+    {/* Role Selection Route */}
+    <Route path="/role-selection" element={<ProtectedRoute><RoleSelection /></ProtectedRoute>} />
 
     {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
     <Route path="*" element={<NotFound />} />
@@ -95,6 +97,8 @@ const App = () => (
           <Sonner />
           <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
             <AppRoutes />
+            {/* Global Install Prompt */}
+            <InstallAppPrompt />
           </BrowserRouter>
         </TooltipProvider>
       </AppProvider>
