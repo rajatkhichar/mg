@@ -5,9 +5,9 @@ import { MapPin, Search, Star, Car, Bike, Droplets, Wrench, Menu, X, Phone, Mess
 import { useAuth } from '@/context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { Sidebar } from '@/components/Sidebar';
-import { collection, query, where, onSnapshot, addDoc, serverTimestamp, doc, updateDoc } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, addDoc, serverTimestamp, doc, updateDoc, getDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { ServiceProvider, RequestStatus, VehicleType, ServiceType } from '@/types';
+import { ServiceProvider, RequestStatus, VehicleType, ServiceType, Quote } from '@/types';
 import { BottomSheet } from '@/components/BottomSheet';
 import { useToast } from '@/hooks/use-toast';
 import { MapContainer, TileLayer } from 'react-leaflet';
@@ -15,13 +15,15 @@ import 'leaflet/dist/leaflet.css';
 import { RecenterMap, LocationMarker, fetchAddress } from '@/components/MapUtils';
 import { ChatWindow } from '@/components/ChatWindow';
 import { useChatNotifications } from '@/hooks/useChatNotifications';
+import { useTranslation } from '@/hooks/useTranslation';
 
-type ViewState = 'select-vehicle' | 'select-service' | 'view-providers' | 'request-sent' | 'provider-coming' | 'rate-service';
+type ViewState = 'select-vehicle' | 'select-service' | 'view-providers' | 'request-sent' | 'viewing-quotes' | 'provider-coming' | 'rate-service';
 
 export default function UserHome() {
   const { user } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const { t, language } = useTranslation();
 
   const [viewState, setViewState] = useState<ViewState>(() => {
     // Start with select-vehicle if no vehicle is selected
@@ -37,8 +39,11 @@ export default function UserHome() {
   const [providers, setProviders] = useState<ServiceProvider[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<ServiceProvider | null>(null);
   const [currentRequestId, setCurrentRequestId] = useState<string | null>(null);
+  const [incomingQuotes, setIncomingQuotes] = useState<Quote[]>([]);
+  const [selectedProviderIds, setSelectedProviderIds] = useState<Set<string>>(new Set());
   const [showProviderDetails, setShowProviderDetails] = useState(false);
   const [rating, setRating] = useState(0);
+  const [isUserConfirmed, setIsUserConfirmed] = useState(false);
 
   // Location Picker State
   const [showLocationPicker, setShowLocationPicker] = useState(false);
@@ -55,7 +60,7 @@ export default function UserHome() {
     const q = query(
       collection(db, "requests"),
       where("userId", "==", user.uid),
-      where("status", "in", ["pending", "accepted", "in-progress"])
+      where("status", "in", ["pending", "quoting", "accepted", "in-progress"])
     );
     const unsub = onSnapshot(q, (snapshot) => {
       if (!snapshot.empty) {
@@ -64,19 +69,47 @@ export default function UserHome() {
         setCurrentRequestId(doc.id);
 
         // Restore view state based on status
-        if (data.status === 'accepted') setViewState('provider-coming');
-        else if (data.status === 'pending') setViewState('request-sent');
+        if (data.status === 'completed') {
+          setViewState('rate-service');
+        } else if (data.status === 'accepted') {
+          setViewState('provider-coming');
+
+          // Update confirmation state from server
+          setIsUserConfirmed(!!data.userConfirmedComplete);
+
+          // Check if both parties confirmed - auto complete
+          if (data.userConfirmedComplete && data.providerConfirmedComplete) {
+            setViewState('rate-service');
+            toast({
+              title: "Service Complete! ✅",
+              description: "Both parties confirmed completion.",
+            });
+          }
+        } else if (data.status === 'quoting') {
+          setViewState('viewing-quotes');
+          setIncomingQuotes(data.quotes || []);
+        } else if (data.status === 'pending') setViewState('request-sent');
 
         // We also need to restore selectedProvider if possible, 
         // but for now let's minimalize breakage. 
         // ideally we store provider details in request doc.
         if (data.providerName && !selectedProvider) {
+          console.log('=== USER HOME: RESTORING PROVIDER FROM REQUEST ===');
+          console.log('Request ID:', doc.id);
+          console.log('data.providerCurrentLocation:', JSON.stringify(data.providerCurrentLocation, null, 2));
+          console.log('data.providerLocation:', JSON.stringify(data.providerLocation, null, 2));
+
+          const restoredLocation = data.providerCurrentLocation || data.providerLocation || { lat: 0, lng: 0, address: "" };
+          console.log('FINAL restored location for navigation:', JSON.stringify(restoredLocation, null, 2));
+
           // Reconstruct minimal provider for display
           setSelectedProvider({
             id: data.providerId,
             name: data.providerName,
-            phone: "", // might be missing if we don't fetch full provider
-            location: data.providerLocation || { lat: 0, lng: 0, address: "" },
+            phone: data.providerPhone || "", // Use stored phone from request
+            // Use providerCurrentLocation (live GPS from when they accepted) if available, 
+            // otherwise fall back to providerLocation (static shop location)
+            location: restoredLocation,
             // other fields mock or fetch
             service: data.serviceType,
             serviceTypes: [],
@@ -215,20 +248,35 @@ export default function UserHome() {
     setShowProviderDetails(true);
   };
 
-  const handleRequestService = async (provider: ServiceProvider) => {
-    if (!user || !userLocation) return;
+  // Toggle provider selection for multi-request
+  const toggleProviderSelection = (providerId: string) => {
+    setSelectedProviderIds(prev => {
+      const newSet = new Set(prev);
+      if (newSet.has(providerId)) {
+        newSet.delete(providerId);
+      } else {
+        newSet.add(providerId);
+      }
+      return newSet;
+    });
+  };
 
-    setSelectedProvider(provider);
-    setShowProviderDetails(false);
+  // Send request to all selected providers
+  const handleRequestMultipleProviders = async () => {
+    if (!user || !userLocation || selectedProviderIds.size === 0) return;
+
+    const selectedProvs = providers.filter(p => selectedProviderIds.has(p.id));
+    if (selectedProvs.length === 0) return;
+
     setViewState('request-sent');
+    setSelectedProvider(selectedProvs[0]); // Show first provider in waiting screen
 
     try {
-      const docRef = await addDoc(collection(db, "requests"), {
+      const requestData = {
         userId: user.uid,
         userName: user.name || 'Customer',
         userPhone: user.phone || '',
-        providerId: provider.id,
-        providerName: provider.name,
+        providerIds: Array.from(selectedProviderIds), // All selected provider IDs
         serviceType: selectedService,
         vehicleType: selectedVehicle,
         userLocation: {
@@ -238,7 +286,70 @@ export default function UserHome() {
         },
         status: 'pending' as RequestStatus,
         createdAt: serverTimestamp(),
+        quotes: [],
+      };
+
+      const docRef = await addDoc(collection(db, "requests"), requestData);
+      setCurrentRequestId(docRef.id);
+      setSelectedProviderIds(new Set()); // Clear selection
+
+      toast({
+        title: "Request Sent! 📤",
+        description: `Request sent to ${selectedProvs.length} provider(s). Waiting for quotes...`,
       });
+    } catch (error) {
+      console.error("Error creating multi-provider request:", error);
+      toast({
+        title: "Error",
+        description: "Failed to send request. Please try again.",
+        variant: "destructive"
+      });
+    }
+  };
+
+  const handleRequestService = async (provider: ServiceProvider) => {
+    if (!user || !userLocation) return;
+
+    console.log('=== USER HOME: CREATING SERVICE REQUEST ===');
+    console.log('User ID:', user.uid);
+    console.log('User Location:', JSON.stringify(userLocation, null, 2));
+    console.log('Selected Provider ID:', provider.id);
+    console.log('Selected Provider Name:', provider.name);
+    console.log('Provider Location (from providers list):', JSON.stringify(provider.location, null, 2));
+
+    setSelectedProvider(provider);
+    setShowProviderDetails(false);
+    setViewState('request-sent');
+
+    try {
+      const requestData = {
+        userId: user.uid,
+        userName: user.name || 'Customer',
+        userPhone: user.phone || '',
+        providerId: provider.id,
+        providerName: provider.name,
+        providerPhone: provider.phone,
+        providerLocation: {
+          lat: provider.location.lat,
+          lng: provider.location.lng,
+          address: provider.location.address || "Provider Location"
+        },
+        serviceType: selectedService,
+        vehicleType: selectedVehicle,
+        userLocation: {
+          lat: userLocation.lat,
+          lng: userLocation.lng,
+          address: userLocation.address || "Unknown Location"
+        },
+        status: 'pending' as RequestStatus,
+        createdAt: serverTimestamp(),
+      };
+
+      console.log('Request Data to save:', JSON.stringify(requestData, null, 2));
+
+      const docRef = await addDoc(collection(db, "requests"), requestData);
+
+      console.log('Request created with ID:', docRef.id);
 
       setCurrentRequestId(docRef.id);
 
@@ -308,25 +419,153 @@ export default function UserHome() {
   };
 
   const handleCompleteService = async () => {
-    if (currentRequestId) {
-      await updateDoc(doc(db, "requests", currentRequestId), {
-        status: 'completed',
-        completedAt: serverTimestamp()
+    if (!currentRequestId) return;
+
+    try {
+      // Get current request to check provider confirmation
+      const requestRef = doc(db, "requests", currentRequestId);
+      const requestSnap = await getDoc(requestRef);
+      const requestData = requestSnap.data();
+
+      // Set user confirmation
+      await updateDoc(requestRef, {
+        userConfirmedComplete: true
       });
+
+      setIsUserConfirmed(true);
+
+      // Check if provider also confirmed
+      if (requestData?.providerConfirmedComplete) {
+        // Both confirmed - complete the service
+        await updateDoc(requestRef, {
+          status: 'completed',
+          completedAt: serverTimestamp()
+        });
+        setViewState('rate-service');
+        toast({
+          title: "Service Complete! ✅",
+          description: "Both parties confirmed. Service marked as complete.",
+        });
+      } else {
+        // Waiting for provider
+        toast({
+          title: "Confirmed! ⏳",
+          description: "Waiting for provider to confirm completion.",
+        });
+      }
+    } catch (error) {
+      console.error("Error confirming completion:", error);
     }
-    setViewState('rate-service');
   };
 
-  const handleSubmitRating = () => {
-    toast({
-      title: "Dhanyavaad! 🙏",
-      description: "Thank you for your feedback!",
-    });
-    setViewState('select-vehicle');
-    setSelectedVehicle(null);
-    setSelectedService(null);
-    setSelectedProvider(null);
-    setRating(0);
+  // NEW: Accept a quote from a provider
+  const handleAcceptQuote = async (quote: Quote) => {
+    if (!currentRequestId) return;
+
+    try {
+      console.log('=== USER ACCEPTING QUOTE ===');
+      console.log('Quote:', JSON.stringify(quote, null, 2));
+
+      // Update request status immediately - no GPS wait needed
+      await updateDoc(doc(db, "requests", currentRequestId), {
+        status: 'accepted',
+        acceptedAt: serverTimestamp(),
+        providerId: quote.providerId,
+        providerName: quote.providerName,
+        providerPhone: quote.providerPhone,
+        acceptedQuoteId: quote.id,
+        agreedPrice: Number(quote.price) // Explicitly cast to number
+      });
+
+      // Set the selected provider from the quote
+      setSelectedProvider({
+        id: quote.providerId,
+        name: quote.providerName,
+        phone: quote.providerPhone,
+        service: '',
+        serviceTypes: [],
+        area: '',
+        status: 'busy',
+        rating: 5,
+        totalJobs: 0,
+        earnings: 0,
+        location: { lat: 0, lng: 0 }, // Will be updated by provider
+        isApproved: true
+      });
+
+      toast({
+        title: "Quote Accepted! ✅",
+        description: `${quote.providerName} will arrive soon. Price: ₹${quote.price}`,
+      });
+
+      setViewState('provider-coming');
+    } catch (error) {
+      console.error("Error accepting quote:", error);
+      toast({
+        title: "Error",
+        description: "Failed to accept quote. Please try again.",
+        variant: "destructive"
+      });
+    }
+  };
+
+  const handleSubmitRating = async () => {
+    if (!selectedProvider || !currentRequestId || rating === 0) return;
+
+    try {
+      // 1. Update Request with Rating
+      await updateDoc(doc(db, "requests", currentRequestId), {
+        rating: rating,
+        ratingSubmittedAt: serverTimestamp()
+      });
+
+      // 2. Update Provider's Average Rating
+      try {
+        const providerRef = doc(db, "users", selectedProvider.id);
+        const providerSnap = await getDoc(providerRef);
+
+        if (providerSnap.exists()) {
+          const data = providerSnap.data();
+          const currentRating = data.providerDetails?.rating || 5;
+          const totalJobs = data.providerDetails?.totalJobs || 1;
+
+          // Calculate new weighted average
+          // Formula: ((Current Rating * (Total Jobs - 1)) + New Rating) / Total Jobs
+          // Note: Total Jobs was already incremented during completion
+          const jobsCount = Math.max(totalJobs, 1);
+          const oldTotalScore = currentRating * (jobsCount - 1);
+          const newRating = (oldTotalScore + rating) / jobsCount;
+
+          await updateDoc(providerRef, {
+            "providerDetails.rating": parseFloat(newRating.toFixed(1))
+          });
+        }
+      } catch (err) {
+        console.error("Error updating provider rating:", err);
+      }
+
+      toast({
+        title: "Dhanyavaad! 🙏",
+        description: "Thank you for your feedback!",
+      });
+
+      // 3. Reset State
+      setViewState('select-vehicle');
+      setSelectedVehicle(null);
+      setSelectedService(null);
+      setSelectedProvider(null);
+      setCurrentRequestId(null);
+      setRating(0);
+      setIsUserConfirmed(false);
+      setIncomingQuotes([]);
+    } catch (error) {
+      console.error("Error submitting rating:", error);
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "Rating save nahi ho paya.",
+      });
+    }
   };
 
   const handleConfirmLocation = async () => {
@@ -426,9 +665,9 @@ export default function UserHome() {
             <MapPin className="w-4 h-4" />
           </div>
           <div className="flex flex-col">
-            <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-bold">Current Location</span>
+            <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-bold">{t('current_location')}</span>
             <span className="font-medium truncate max-w-[200px]">
-              {userLocation ? "Use Map Pin" : "Detecting..."}
+              {userLocation ? (language === 'hi' ? "मैप पिन चुनें" : "Use Map Pin") : t('detecting')}
             </span>
           </div>
         </div>
@@ -438,7 +677,7 @@ export default function UserHome() {
             setShowLocationPicker(true);
           }
         }}>
-          Change
+          {t('change')}
         </Button>
       </div>
 
@@ -457,14 +696,14 @@ export default function UserHome() {
             {/* 1. Select Vehicle State */}
             {viewState === 'select-vehicle' && (
               <div className="absolute bottom-0 left-0 right-0 bg-background border-t border-border p-6 rounded-t-3xl shadow-elevated animate-in slide-in-from-bottom duration-300">
-                <h2 className="font-bold text-lg mb-4">Kisme service chahiye? 🚜</h2>
+                <h2 className="font-bold text-lg mb-4">{t('select_vehicle')}</h2>
                 <div className="grid grid-cols-3 gap-4">
-                  <ServiceCard emoji="🏍️" label="Bike" onClick={() => handleVehicleSelect('bike')} active={selectedVehicle === 'bike'} />
+                  <ServiceCard emoji="🏍️" label={t('bike')} onClick={() => handleVehicleSelect('bike')} active={selectedVehicle === 'bike'} />
                   <ServiceCard emoji="⚡" label="EV" onClick={() => handleVehicleSelect('ev')} active={selectedVehicle === 'ev'} />
-                  <ServiceCard emoji="🚗" label="Car" onClick={() => handleVehicleSelect('car')} active={selectedVehicle === 'car'} />
-                  <ServiceCard emoji="🚜" label="Tractor" onClick={() => handleVehicleSelect('tractor')} active={selectedVehicle === 'tractor'} />
-                  <ServiceCard emoji="🚛" label="Truck" onClick={() => handleVehicleSelect('truck')} active={selectedVehicle === 'truck'} />
-                  <ServiceCard emoji="🚌" label="Bus" onClick={() => handleVehicleSelect('bus')} active={selectedVehicle === 'bus'} />
+                  <ServiceCard emoji="🚗" label={t('car')} onClick={() => handleVehicleSelect('car')} active={selectedVehicle === 'car'} />
+                  <ServiceCard emoji="🚜" label={t('tractor')} onClick={() => handleVehicleSelect('tractor')} active={selectedVehicle === 'tractor'} />
+                  <ServiceCard emoji="🚛" label={t('truck')} onClick={() => handleVehicleSelect('truck')} active={selectedVehicle === 'truck'} />
+                  <ServiceCard emoji="🚌" label={t('bus')} onClick={() => handleVehicleSelect('bus')} active={selectedVehicle === 'bus'} />
                 </div>
               </div>
             )}
@@ -473,7 +712,7 @@ export default function UserHome() {
             {viewState === 'select-service' && (
               <div className="absolute bottom-0 left-0 right-0 bg-background border-t border-border p-6 rounded-t-3xl shadow-elevated animate-in slide-in-from-bottom duration-300">
                 <div className="flex items-center justify-between mb-4">
-                  <h2 className="font-bold text-lg">Kya service chahiye? 🛠️</h2>
+                  <h2 className="font-bold text-lg">{t('select_service')}</h2>
                   <Button variant="ghost" size="sm" onClick={() => setViewState('select-vehicle')} className="text-primary h-8 px-2 font-bold">← Back</Button>
                 </div>
                 <div className="grid grid-cols-5 gap-4">
@@ -514,14 +753,23 @@ export default function UserHome() {
             {viewState === 'view-providers' && (
               <div className="bg-card rounded-3xl shadow-elevated p-6 max-h-[60vh] flex flex-col animate-in slide-in-from-bottom duration-300">
                 <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-bold">Nearby Providers ({freeProviders.length})</h2>
+                  <h2 className="text-lg font-bold">{t('nearby_providers')} ({freeProviders.length})</h2>
                   <Button variant="ghost" size="sm" onClick={() => { setViewState('select-service'); setSelectedService(null); }}>Change</Button>
                 </div>
-                <div className="space-y-3 overflow-y-auto pr-1">
+                <p className="text-xs text-muted-foreground mb-3">✓ Tap checkbox to select multiple providers</p>
+                <div className="space-y-3 overflow-y-auto pr-1 flex-1">
                   {freeProviders.length > 0 ? (
                     freeProviders.map((provider) => (
-                      <div key={provider.id} className="p-4 border rounded-xl hover:bg-secondary/50 cursor-pointer flex items-center justify-between" onClick={() => handleProviderClick(provider)}>
-                        <div className="flex items-center gap-3">
+                      <div key={provider.id} className={`p-4 border rounded-xl hover:bg-secondary/50 cursor-pointer flex items-center gap-3 ${selectedProviderIds.has(provider.id) ? 'border-primary bg-primary/5' : ''}`}>
+                        {/* Checkbox */}
+                        <div
+                          className={`w-6 h-6 rounded border-2 flex items-center justify-center cursor-pointer transition-colors ${selectedProviderIds.has(provider.id) ? 'bg-primary border-primary' : 'border-muted-foreground'}`}
+                          onClick={(e) => { e.stopPropagation(); toggleProviderSelection(provider.id); }}
+                        >
+                          {selectedProviderIds.has(provider.id) && <Check className="w-4 h-4 text-white" />}
+                        </div>
+
+                        <div className="flex-1 flex items-center gap-3" onClick={() => handleProviderClick(provider)}>
                           <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold">{provider.name.charAt(0)}</div>
                           <div>
                             <p className="font-medium">{provider.name}</p>
@@ -535,6 +783,17 @@ export default function UserHome() {
                     <div className="text-center py-8 text-muted-foreground text-sm">Koi aur provider nahi mila.</div>
                   )}
                 </div>
+
+                {/* Request Selected Providers Button */}
+                {selectedProviderIds.size > 0 && (
+                  <Button
+                    variant="gradient"
+                    className="w-full mt-4 h-12 font-bold"
+                    onClick={handleRequestMultipleProviders}
+                  >
+                    Request {selectedProviderIds.size} Selected Provider{selectedProviderIds.size > 1 ? 's' : ''}
+                  </Button>
+                )}
               </div>
             )}
 
@@ -566,6 +825,69 @@ export default function UserHome() {
               </div>
             )}
 
+            {/* 3.5 Viewing Quotes State */}
+            {viewState === 'viewing-quotes' && (
+              <div className="bg-card rounded-3xl shadow-elevated p-6 animate-in slide-in-from-bottom duration-300">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="absolute top-4 right-4 rounded-full bg-primary/90 text-white hover:bg-primary z-10"
+                  onClick={handleCancelRequest}
+                >
+                  <X className="w-5 h-5" />
+                </Button>
+
+                <h2 className="text-xl font-bold mb-2">Price Quotes Received! 💰</h2>
+                <p className="text-muted-foreground mb-4">Choose the best offer from providers</p>
+
+                {incomingQuotes.length === 0 ? (
+                  <div className="text-center py-8">
+                    <Loader2 className="w-8 h-8 text-primary animate-spin mx-auto mb-4" />
+                    <p className="text-muted-foreground">Waiting for provider quotes...</p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {incomingQuotes.filter(q => q.status === 'pending').map((quote) => (
+                      <div key={quote.id} className="border border-border rounded-xl p-4 hover:border-primary transition-colors">
+                        <div className="flex items-center justify-between mb-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-primary to-orange-400 flex items-center justify-center text-white font-bold">
+                              {quote.providerName.charAt(0)}
+                            </div>
+                            <div>
+                              <h4 className="font-semibold">{quote.providerName}</h4>
+                              <p className="text-sm text-muted-foreground">Provider</p>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-2xl font-bold text-success">₹{quote.price}</p>
+                          </div>
+                        </div>
+                        {quote.message && (
+                          <p className="text-sm text-muted-foreground mb-3 italic">"{quote.message}"</p>
+                        )}
+                        <Button
+                          variant="gradient"
+                          className="w-full h-10"
+                          onClick={() => handleAcceptQuote(quote)}
+                        >
+                          Accept This Quote
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <Button
+                  variant="outline"
+                  className="w-full h-12 mt-4 text-destructive border-destructive/20 hover:bg-destructive/10"
+                  onClick={handleCancelRequest}
+                >
+                  Cancel Request
+                </Button>
+              </div>
+            )}
+
             {/* 4. Provider Coming State */}
             {viewState === 'provider-coming' && selectedProvider && (
               <div className="bg-card rounded-3xl shadow-elevated p-6 animate-in slide-in-from-bottom duration-300">
@@ -579,15 +901,33 @@ export default function UserHome() {
                 </div>
 
                 <div className="space-y-3">
-                  <Button variant="success" className="w-full h-12 shadow-sm font-bold" onClick={handleCompleteService}>Service Complete ✓</Button>
+                  <Button
+                    variant={isUserConfirmed ? "outline" : "success"}
+                    className={`w-full h-12 shadow-sm font-bold ${isUserConfirmed ? 'bg-green-100 text-green-700 border-green-200 hover:bg-green-200' : ''}`}
+                    onClick={handleCompleteService}
+                    disabled={isUserConfirmed}
+                  >
+                    {isUserConfirmed ? "Waiting for Provider... ⏳" : "Service Complete ✓"}
+                  </Button>
 
                   <Button
                     variant="gradient"
                     className="w-full h-12 shadow-sm"
                     onClick={() => {
+                      console.log('=== USER HOME: NAVIGATE TO PROVIDER CLICKED ===');
+                      console.log('selectedProvider:', selectedProvider?.name);
+                      console.log('selectedProvider.location:', JSON.stringify(selectedProvider?.location, null, 2));
+
                       if (selectedProvider?.location) {
                         const { lat, lng } = selectedProvider.location;
-                        window.open(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`, '_blank');
+                        console.log('Opening Google Maps with:');
+                        console.log('  Destination Lat:', lat);
+                        console.log('  Destination Lng:', lng);
+                        const url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
+                        console.log('  Full URL:', url);
+                        window.open(url, '_blank');
+                      } else {
+                        console.log('ERROR: No provider location found!');
                       }
                     }}
                   >
@@ -651,15 +991,17 @@ export default function UserHome() {
       </BottomSheet>
 
       {/* Chat Window Render */}
-      {showChat && selectedProvider && currentRequestId && (
-        <ChatWindow
-          requestId={currentRequestId}
-          currentUser={{ uid: user!.uid, name: user!.name || 'User' }}
-          recipientName={selectedProvider.name}
-          onClose={() => setShowChat(false)}
-        />
-      )}
-    </div>
+      {
+        showChat && selectedProvider && currentRequestId && (
+          <ChatWindow
+            requestId={currentRequestId}
+            currentUser={{ uid: user!.uid, name: user!.name || 'User' }}
+            recipientName={selectedProvider.name}
+            onClose={() => setShowChat(false)}
+          />
+        )
+      }
+    </div >
   );
 }
 

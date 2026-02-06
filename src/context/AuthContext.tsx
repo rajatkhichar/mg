@@ -15,6 +15,7 @@ interface User {
     email: string;
     name: string;
     phone?: string;
+    photoURL?: string;
     role?: 'user' | 'provider' | 'admin';
     isProfileComplete?: boolean;
     providerDetails?: {
@@ -26,6 +27,12 @@ interface User {
         availability?: boolean;
         earnings?: number;
         totalJobs?: number;
+        rating?: number;
+        location?: {
+            lat: number;
+            lng: number;
+            address?: string;
+        };
     };
 }
 

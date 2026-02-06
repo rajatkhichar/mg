@@ -34,6 +34,10 @@ export default function ProviderOnboarding() {
     const [showMap, setShowMap] = useState(false);
     const [tempLocation, setTempLocation] = useState<{ lat: number; lng: number } | null>(null);
     const [showPermissionHelp, setShowPermissionHelp] = useState(false);
+    const [showManualSearch, setShowManualSearch] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchResults, setSearchResults] = useState<Array<{ lat: number; lng: number; display_name: string }>>([]);
+    const [isSearching, setIsSearching] = useState(false);
 
     const [formData, setFormData] = useState({
         phone: '',
@@ -115,10 +119,59 @@ export default function ProviderOnboarding() {
         }
     };
 
+    // Manual address search using OpenStreetMap Nominatim
+    const handleAddressSearch = async () => {
+        if (!searchQuery.trim()) return;
+
+        setIsSearching(true);
+        try {
+            const response = await fetch(
+                `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(searchQuery)}&countrycodes=in&limit=5`
+            );
+            const data = await response.json();
+
+            if (data && data.length > 0) {
+                setSearchResults(data.map((item: any) => ({
+                    lat: parseFloat(item.lat),
+                    lng: parseFloat(item.lon),
+                    display_name: item.display_name
+                })));
+            } else {
+                toast({
+                    title: "No Results",
+                    description: "Koi location nahi mila. Thoda alag address try karein.",
+                    variant: "destructive"
+                });
+            }
+        } catch (error) {
+            console.error('Address search error:', error);
+            toast({
+                title: "Search Failed",
+                description: "Address search mein error aaya. Dobara try karein.",
+                variant: "destructive"
+            });
+        } finally {
+            setIsSearching(false);
+        }
+    };
+
+    const handleSelectSearchResult = (result: { lat: number; lng: number; display_name: string }) => {
+        setTempLocation({ lat: result.lat, lng: result.lng });
+        setSearchResults([]);
+        setSearchQuery('');
+        setShowManualSearch(false);
+        setShowMap(true);
+    };
+
     const handleConfirmLocation = async () => {
         if (!tempLocation) return;
         setIsLocating(true);
         const address = await fetchAddress(tempLocation.lat, tempLocation.lng);
+
+        console.log('=== PROVIDER ONBOARDING: SHOP LOCATION CONFIRMED ===');
+        console.log('Shop Location Lat:', tempLocation.lat);
+        console.log('Shop Location Lng:', tempLocation.lng);
+        console.log('Shop Address:', address);
 
         setFormData(prev => ({
             ...prev,
@@ -172,6 +225,11 @@ export default function ProviderOnboarding() {
                     availability: true // Default to available
                 }
             };
+
+            console.log('=== PROVIDER ONBOARDING: SAVING TO FIRESTORE ===');
+            console.log('Provider UID:', user.uid);
+            console.log('Provider Data being saved:', JSON.stringify(providerData, null, 2));
+            console.log('Location in formData:', JSON.stringify(formData.location, null, 2));
 
             await updateDoc(doc(db, "users", user.uid), providerData);
 
@@ -413,45 +471,125 @@ export default function ProviderOnboarding() {
                     </form>
                 </div>
             </div>
-            {/* Permission Help Dialog */}
+            {/* Permission Help Dialog - Updated with Manual Search Option */}
             {showPermissionHelp && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 animate-in fade-in duration-200">
                     <div className="bg-card w-full max-w-sm rounded-3xl p-6 shadow-2xl space-y-4 text-center">
-                        <div className="w-16 h-16 rounded-full bg-red-100 mx-auto flex items-center justify-center text-red-500 mb-2">
+                        <div className="w-16 h-16 rounded-full bg-orange-100 mx-auto flex items-center justify-center text-orange-500 mb-2">
                             <MapPin className="w-8 h-8" />
                         </div>
-                        <h2 className="text-xl font-bold">Location Access Needed</h2>
+                        <h2 className="text-xl font-bold">Location Select करें</h2>
                         <p className="text-muted-foreground text-sm">
-                            Browser has blocked location. We cannot force it open, but you can enable it easily:
+                            GPS permission blocked है। नीचे दिए options में से कोई एक चुनें:
                         </p>
 
-                        <div className="bg-secondary/50 rounded-xl p-4 text-left text-sm space-y-3">
-                            <div className="flex items-center gap-3">
-                                <div className="w-6 h-6 rounded-full bg-primary/20 flex items-center justify-center font-bold text-xs">1</div>
-                                <span>Tap the 🔒 <span className="font-bold">Lock Icon</span> in URL bar</span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                                <div className="w-6 h-6 rounded-full bg-primary/20 flex items-center justify-center font-bold text-xs">2</div>
-                                <span>Tap <span className="font-bold">Permissions</span> or <span className="font-bold">Site Settings</span></span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                                <div className="w-6 h-6 rounded-full bg-primary/20 flex items-center justify-center font-bold text-xs">3</div>
-                                <span>Set Location to <span className="text-green-600 font-bold">Allow</span></span>
-                            </div>
-                        </div>
-
-                        <div className="flex gap-3 pt-2">
-                            <Button variant="outline" className="flex-1" onClick={() => setShowPermissionHelp(false)}>
-                                Cancel
-                            </Button>
+                        <div className="space-y-3 pt-2">
+                            {/* Option 1: Manual Search */}
                             <Button
-                                className="flex-1 gradient-bg"
+                                className="w-full gradient-bg h-12"
+                                onClick={() => {
+                                    setShowPermissionHelp(false);
+                                    setShowManualSearch(true);
+                                }}
+                            >
+                                🔍 Address Search करें
+                            </Button>
+
+                            {/* Option 2: Try GPS Again */}
+                            <Button
+                                variant="outline"
+                                className="w-full h-12 border-primary text-primary"
                                 onClick={() => {
                                     setShowPermissionHelp(false);
                                     handleDetectLocation();
                                 }}
                             >
-                                I've Enabled It, Try Again
+                                📍 GPS फिर से Try करें
+                            </Button>
+
+                            <Button
+                                variant="ghost"
+                                className="w-full"
+                                onClick={() => setShowPermissionHelp(false)}
+                            >
+                                Cancel
+                            </Button>
+                        </div>
+
+                        <p className="text-xs text-muted-foreground pt-2">
+                            💡 GPS enable करने के लिए URL bar में 🔒 icon पर tap करें
+                        </p>
+                    </div>
+                </div>
+            )}
+
+            {/* Manual Address Search Dialog */}
+            {showManualSearch && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 animate-in fade-in duration-200">
+                    <div className="bg-card w-full max-w-md rounded-3xl p-6 shadow-2xl space-y-4">
+                        <div className="text-center">
+                            <h2 className="text-xl font-bold">🔍 Address Search</h2>
+                            <p className="text-muted-foreground text-sm">
+                                अपनी shop/garage का address type करें
+                            </p>
+                        </div>
+
+                        <div className="flex gap-2">
+                            <Input
+                                placeholder="e.g. Karol Bagh, Delhi"
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                onKeyDown={(e) => e.key === 'Enter' && handleAddressSearch()}
+                                className="flex-1"
+                            />
+                            <Button
+                                onClick={handleAddressSearch}
+                                disabled={isSearching || !searchQuery.trim()}
+                                className="gradient-bg"
+                            >
+                                {isSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Search'}
+                            </Button>
+                        </div>
+
+                        {/* Search Results */}
+                        {searchResults.length > 0 && (
+                            <div className="max-h-60 overflow-y-auto space-y-2">
+                                {searchResults.map((result, index) => (
+                                    <div
+                                        key={index}
+                                        className="p-3 rounded-xl border bg-secondary/30 hover:bg-primary/10 hover:border-primary cursor-pointer transition-all"
+                                        onClick={() => handleSelectSearchResult(result)}
+                                    >
+                                        <div className="flex items-start gap-2">
+                                            <MapPin className="w-4 h-4 text-primary mt-0.5 flex-shrink-0" />
+                                            <span className="text-sm">{result.display_name}</span>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+
+                        <div className="flex gap-3 pt-2">
+                            <Button
+                                variant="outline"
+                                className="flex-1"
+                                onClick={() => {
+                                    setShowManualSearch(false);
+                                    setSearchQuery('');
+                                    setSearchResults([]);
+                                }}
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                variant="outline"
+                                className="flex-1 border-primary text-primary"
+                                onClick={() => {
+                                    setShowManualSearch(false);
+                                    handleDetectLocation();
+                                }}
+                            >
+                                📍 GPS Try करें
                             </Button>
                         </div>
                     </div>

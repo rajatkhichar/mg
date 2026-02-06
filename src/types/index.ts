@@ -5,12 +5,24 @@ export type ServiceType = 'mechanic' | 'puncture' | 'towing' | 'battery' | 'fuel
 
 export type ProviderStatus = 'free' | 'busy';
 
-export type RequestStatus = 'pending' | 'accepted' | 'rejected' | 'in-progress' | 'completed';
+export type RequestStatus = 'pending' | 'quoting' | 'accepted' | 'rejected' | 'in-progress' | 'completed';
 
 export interface Location {
   lat: number;
   lng: number;
   address?: string;
+}
+
+// NEW: Quote from a provider
+export interface Quote {
+  id: string;
+  providerId: string;
+  providerName: string;
+  providerPhone: string;
+  price: number;
+  message?: string;
+  submittedAt: Date;
+  status: 'pending' | 'accepted' | 'rejected';
 }
 
 export interface User {
@@ -45,8 +57,10 @@ export interface ServiceRequest {
   userId: string;
   userName: string;
   userPhone: string;
-  providerId?: string;
+  providerId?: string;           // For backwards compatibility, the accepted provider
+  providerIds?: string[];        // NEW: All requested provider IDs
   serviceType: ServiceType;
+  vehicleType?: string;
   userLocation: Location;
   status: RequestStatus;
   createdAt: Date;
@@ -55,6 +69,11 @@ export interface ServiceRequest {
   rating?: number;
   review?: string;
   estimatedArrival?: number;
+
+  // NEW: Quote system
+  quotes?: Quote[];              // Array of provider quotes
+  acceptedQuoteId?: string;      // ID of accepted quote
+  agreedPrice?: number;          // Final agreed price
 }
 
 export const SERVICE_LABELS: Record<ServiceType, string> = {

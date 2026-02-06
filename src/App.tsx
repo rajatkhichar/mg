@@ -15,11 +15,12 @@ import SettingsPage from "./pages/SettingsPage";
 import SupportPage from "./pages/SupportPage";
 import ProviderOnboarding from "./pages/provider/ProviderOnboarding";
 import RoleSelection from "./pages/RoleSelection";
-import PlaceholderPage from "./pages/PlaceholderPage";
+import ProfilePage from "./pages/ProfilePage";
+import HistoryPage from "./pages/HistoryPage";
 
 const queryClient = new QueryClient();
 
-// Protected Route wrapper - redirects to login if not authenticated
+// Protected Route wrapper - redirects to role selection if not authenticated
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, isLoading } = useAuth();
 
@@ -32,7 +33,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />; // Redirect to login if not logged in
+    return <Navigate to="/" replace />; // Redirect to role selection if not logged in
   }
 
   return <>{children}</>;
@@ -76,8 +77,8 @@ const AppRoutes = () => (
     <Route path="/admin" element={<ProtectedRoute><AdminDashboard /></ProtectedRoute>} />
 
     {/* Placeholder Routes for Sidebar Menu */}
-    <Route path="/history" element={<ProtectedRoute><PlaceholderPage title="History" /></ProtectedRoute>} />
-    <Route path="/profile" element={<ProtectedRoute><PlaceholderPage title="Profile" /></ProtectedRoute>} />
+    <Route path="/history" element={<ProtectedRoute><HistoryPage /></ProtectedRoute>} />
+    <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
     <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
     <Route path="/support" element={<ProtectedRoute><SupportPage /></ProtectedRoute>} />
 

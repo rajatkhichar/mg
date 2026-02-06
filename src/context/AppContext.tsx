@@ -2,6 +2,9 @@ import React, { createContext, useContext, useState, ReactNode, useEffect } from
 
 import { User, UserRole, ServiceProvider, ServiceRequest, Location, ServiceType, ProviderStatus } from '@/types';
 
+export type Language = 'en' | 'hi';
+export type Theme = 'light' | 'dark';
+
 interface AppContextType {
   currentUser: User | null;
   userRole: UserRole | null;
@@ -16,6 +19,11 @@ interface AppContextType {
   addRequest: (request: ServiceRequest) => void;
   updateRequest: (id: string, updates: Partial<ServiceRequest>) => void;
   updateProviderStatus: (id: string, status: ProviderStatus) => void;
+  // Theme & Language
+  theme: Theme;
+  setTheme: (theme: Theme) => void;
+  language: Language;
+  setLanguage: (language: Language) => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -110,6 +118,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
   });
   const [selectedService, setSelectedService] = useState<ServiceType | null>(null);
 
+  // Theme state with localStorage persistence
+  const [theme, setThemeState] = useState<Theme>(() => {
+    const savedTheme = localStorage.getItem('motorgadi_theme');
+    return (savedTheme as Theme) || 'light';
+  });
+
+  // Language state with localStorage persistence
+  const [language, setLanguageState] = useState<Language>(() => {
+    const savedLang = localStorage.getItem('motorgadi_language');
+    return (savedLang as Language) || 'en';
+  });
+
+  // Apply theme to document
+  const setTheme = (newTheme: Theme) => {
+    setThemeState(newTheme);
+    localStorage.setItem('motorgadi_theme', newTheme);
+    if (newTheme === 'dark') {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  };
+
+  // Set language
+  const setLanguage = (newLang: Language) => {
+    setLanguageState(newLang);
+    localStorage.setItem('motorgadi_language', newLang);
+  };
+
+  // Apply theme on initial load
+  useEffect(() => {
+    if (theme === 'dark') {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, []);
+
   useEffect(() => {
     if (!navigator.geolocation) {
       console.error('Geolocation is not supported by your browser');
@@ -173,6 +219,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         addRequest,
         updateRequest,
         updateProviderStatus,
+        theme,
+        setTheme,
+        language,
+        setLanguage,
       }}
     >
       {children}

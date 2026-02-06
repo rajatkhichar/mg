@@ -13,12 +13,13 @@ import { useApp } from "@/context/AppContext";
 
 export function Sidebar() {
     const { logout, user } = useAuth();
-    const { userRole } = useApp();
+    const { userRole, setUserRole } = useApp();
     const navigate = useNavigate();
 
     const handleLogout = () => {
-        logout();
         navigate('/');
+        setUserRole(null);
+        logout();
     };
 
     const menuItems = [
@@ -38,9 +39,12 @@ export function Sidebar() {
             </SheetTrigger>
             <SheetContent side="left" className="w-[300px] sm:w-[350px]">
                 <SheetHeader className="text-left mb-6">
-                    <SheetTitle className="text-2xl font-bold bg-gradient-to-r from-primary to-orange-400 bg-clip-text text-transparent">
-                        MotorGadi
-                    </SheetTitle>
+                    <div className="flex items-center gap-3">
+                        <img src="/logo.jpg" alt="MotorGadi" className="w-10 h-10 rounded-xl" />
+                        <SheetTitle className="text-2xl font-bold bg-gradient-to-r from-primary to-orange-400 bg-clip-text text-transparent">
+                            MotorGadi
+                        </SheetTitle>
+                    </div>
                     {user && (
                         <div className="flex items-center gap-3 mt-4 p-3 bg-secondary/50 rounded-xl">
                             <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold">

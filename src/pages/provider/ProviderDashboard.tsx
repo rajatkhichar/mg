@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { useApp } from '@/context/AppContext';
 import { ServiceRequest, RequestStatus } from '@/types';
 import { MapView } from '@/components/MapView';
-import { collection, query, where, onSnapshot, doc, updateDoc, serverTimestamp, orderBy, limit } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, doc, updateDoc, serverTimestamp, orderBy, limit, getDoc, increment } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import {
   MapPin,
@@ -45,6 +45,10 @@ export default function ProviderDashboard() {
   const [pendingRequests, setPendingRequests] = useState<ServiceRequest[]>([]);
   const [showMapModal, setShowMapModal] = useState(false);
   const [showChat, setShowChat] = useState(false);
+  const [isAccepting, setIsAccepting] = useState(false);
+  const [quotePrices, setQuotePrices] = useState<Record<string, string>>({});
+  const [isSubmittingQuote, setIsSubmittingQuote] = useState(false);
+  const [isProviderConfirmed, setIsProviderConfirmed] = useState(false);
   const [recentJobs, setRecentJobs] = useState<ServiceRequest[]>([]);
   const [dashboardStats, setDashboardStats] = useState({
     todayEarnings: 0,
@@ -74,30 +78,59 @@ export default function ProviderDashboard() {
     }
   };
 
-  // Listen for Incoming Requests
+  // Listen for Incoming Requests (single-provider and multi-provider)
   useEffect(() => {
     if (!user || user.role !== 'provider') return;
 
-    const q = query(
+    // Query 1: Single-provider requests (providerId == user.uid)
+    const q1 = query(
       collection(db, "requests"),
       where("providerId", "==", user.uid),
-      where("status", "==", "pending")
+      where("status", "in", ["pending", "quoting"])
     );
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const reqs: ServiceRequest[] = [];
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        reqs.push({
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toDate() || new Date()
-        } as ServiceRequest);
-      });
-      setPendingRequests(reqs);
+    // Query 2: Multi-provider requests (providerIds array-contains user.uid)
+    const q2 = query(
+      collection(db, "requests"),
+      where("providerIds", "array-contains", user.uid),
+      where("status", "in", ["pending", "quoting"])
+    );
+
+    // Store results from both queries
+    let q1Results: ServiceRequest[] = [];
+    let q2Results: ServiceRequest[] = [];
+
+    const mergeAndUpdate = () => {
+      // Combine both arrays and remove duplicates by id
+      const allReqs = [...q1Results, ...q2Results];
+      const uniqueReqs = allReqs.filter((req, index, self) =>
+        index === self.findIndex(r => r.id === req.id)
+      );
+      setPendingRequests(uniqueReqs);
+    };
+
+    const unsub1 = onSnapshot(q1, (snapshot) => {
+      q1Results = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+        createdAt: doc.data().createdAt?.toDate() || new Date()
+      } as ServiceRequest));
+      mergeAndUpdate();
     });
 
-    return () => unsubscribe();
+    const unsub2 = onSnapshot(q2, (snapshot) => {
+      q2Results = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+        createdAt: doc.data().createdAt?.toDate() || new Date()
+      } as ServiceRequest));
+      mergeAndUpdate();
+    });
+
+    return () => {
+      unsub1();
+      unsub2();
+    };
   }, [user]);
 
   // Listen for Active Job
@@ -119,6 +152,9 @@ export default function ProviderDashboard() {
           ...data,
           createdAt: data.createdAt?.toDate() || new Date()
         } as ServiceRequest);
+
+        // Update confirmation state from server
+        setIsProviderConfirmed(!!data.providerConfirmedComplete);
       } else {
         setActiveRequest(null);
       }
@@ -153,7 +189,7 @@ export default function ProviderDashboard() {
 
         // Calculate Today's Stats
         if (completedDate && completedDate.toDateString() === today) {
-          todaysEarnings += 350; // Fixed rate for now
+          todaysEarnings += (data.agreedPrice || 350);
           todaysJobsCount += 1;
         }
       });
@@ -179,11 +215,62 @@ export default function ProviderDashboard() {
   const stats = dashboardStats;
 
   const handleAcceptRequest = async (request: ServiceRequest) => {
+    if (isAccepting) return; // Prevent duplicate clicks
+    setIsAccepting(true);
+
     try {
+      console.log('=== PROVIDER DASHBOARD: ACCEPTING REQUEST ===');
+      console.log('Request ID:', request.id);
+      console.log('Request userLocation:', JSON.stringify(request.userLocation, null, 2));
+
+      // Get provider's current GPS location for real-time navigation
+      let providerCurrentLocation = { lat: 0, lng: 0 };
+      console.log('Attempting to get provider current GPS...');
+
+      if (navigator.geolocation) {
+        try {
+          const position = await new Promise<GeolocationPosition>((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(resolve, reject, {
+              enableHighAccuracy: true,
+              timeout: 10000
+            });
+          });
+          providerCurrentLocation = {
+            lat: position.coords.latitude,
+            lng: position.coords.longitude
+          };
+          console.log('SUCCESS: Got provider current GPS!');
+          console.log('Provider Current Lat:', position.coords.latitude);
+          console.log('Provider Current Lng:', position.coords.longitude);
+        } catch (geoError) {
+          console.warn("FAILED: Could not get current GPS, using shop location as fallback:", geoError);
+          // Fallback to provider's registered shop location if GPS fails
+          if (user?.providerDetails?.location) {
+            providerCurrentLocation = {
+              lat: user.providerDetails.location.lat,
+              lng: user.providerDetails.location.lng
+            };
+            console.log('Using SHOP location as fallback:');
+            console.log('Shop Lat:', user.providerDetails.location.lat);
+            console.log('Shop Lng:', user.providerDetails.location.lng);
+          } else {
+            console.log('NO shop location found in user.providerDetails!');
+          }
+        }
+      } else {
+        console.log('Geolocation NOT supported by browser!');
+      }
+
+      console.log('=== SAVING TO FIRESTORE ===');
+      console.log('providerCurrentLocation to save:', JSON.stringify(providerCurrentLocation, null, 2));
+
       await updateDoc(doc(db, "requests", request.id), {
         status: 'accepted',
-        acceptedAt: serverTimestamp()
+        acceptedAt: serverTimestamp(),
+        providerCurrentLocation: providerCurrentLocation
       });
+
+      console.log('Request updated successfully in Firestore!');
 
       // Also set provider as busy if needed, but for now we rely on availability toggle
 
@@ -193,6 +280,74 @@ export default function ProviderDashboard() {
       });
     } catch (error) {
       console.error("Error accepting request:", error);
+    } finally {
+      setIsAccepting(false);
+    }
+  };
+
+  // NEW: Submit price quote to user
+  const handleSubmitQuote = async (request: ServiceRequest) => {
+    const priceStr = quotePrices[request.id];
+    const price = parseInt(priceStr);
+
+    if (!priceStr || isNaN(price) || price <= 0) {
+      toast({
+        title: "Invalid Price",
+        description: "Please enter a valid price amount.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    setIsSubmittingQuote(true);
+    try {
+      const quoteId = `${user!.uid}_${Date.now()}`;
+      const newQuote = {
+        id: quoteId,
+        providerId: user!.uid,
+        providerName: user!.name || user?.providerDetails?.shopName || 'Provider',
+        providerPhone: user?.providerDetails?.phone || '',
+        price: price,
+        submittedAt: new Date(),
+        status: 'pending'
+      };
+
+      // Get existing quotes or empty array
+      const requestDoc = await getDoc(doc(db, "requests", request.id));
+      const existingQuotes = requestDoc.data()?.quotes || [];
+
+      // Check if already quoted
+      if (existingQuotes.some((q: any) => q.providerId === user!.uid)) {
+        toast({
+          title: "Already Quoted",
+          description: "You've already submitted a quote for this request.",
+          variant: "destructive"
+        });
+        setIsSubmittingQuote(false);
+        return;
+      }
+
+      await updateDoc(doc(db, "requests", request.id), {
+        quotes: [...existingQuotes, newQuote],
+        status: 'quoting'
+      });
+
+      toast({
+        title: "Quote Sent! 💰",
+        description: `Your quote of ₹${price} has been sent to the customer.`,
+      });
+
+      // Clear the price input
+      setQuotePrices(prev => ({ ...prev, [request.id]: '' }));
+    } catch (error) {
+      console.error("Error submitting quote:", error);
+      toast({
+        title: "Error",
+        description: "Failed to submit quote. Please try again.",
+        variant: "destructive"
+      });
+    } finally {
+      setIsSubmittingQuote(false);
     }
   };
 
@@ -212,22 +367,64 @@ export default function ProviderDashboard() {
 
   const handleCompleteJob = async () => {
     if (!activeRequest) return;
+
     try {
-      await updateDoc(doc(db, "requests", activeRequest.id), {
-        status: 'completed',
-        completedAt: serverTimestamp()
+      // Get current request to check user confirmation
+      const requestRef = doc(db, "requests", activeRequest.id);
+      const requestSnap = await getDoc(requestRef);
+      const requestData = requestSnap.data();
+
+      // Ensure we use the latest agreed price from DB
+      let earnedAmount = requestData?.agreedPrice;
+
+      // Fallback: If agreedPrice is missing, try to find it in quotes
+      if (!earnedAmount && requestData?.acceptedQuoteId && requestData?.quotes) {
+        const quote = requestData.quotes.find((q: any) => q.id === requestData.acceptedQuoteId);
+        if (quote) {
+          console.log('Found price in quotes array:', quote.price);
+          earnedAmount = quote.price;
+        }
+      }
+
+      // Final fallback to 350
+      earnedAmount = Number(earnedAmount) || 350;
+
+      console.log('=== COMPLETING JOB ===');
+      console.log('Request ID:', activeRequest.id);
+      console.log('Final Earned Amount:', earnedAmount);
+
+      // Set provider confirmation
+      await updateDoc(requestRef, {
+        providerConfirmedComplete: true
       });
 
-      // Update provider earnings/jobs
-      await updateDoc(doc(db, "users", user!.uid), {
-        "providerDetails.totalJobs": (user?.providerDetails?.totalJobs || 0) + 1,
-        "providerDetails.earnings": (user?.providerDetails?.earnings || 0) + 350
-      });
+      setIsProviderConfirmed(true);
 
-      toast({
-        title: "Job Complete! 💰",
-        description: "₹350 added to your earnings",
-      });
+      // Check if user also confirmed
+      if (requestData?.userConfirmedComplete) {
+        // Both confirmed - complete the service
+        await updateDoc(requestRef, {
+          status: 'completed',
+          completedAt: serverTimestamp()
+        });
+
+        // Update provider earnings/jobs
+        await updateDoc(doc(db, "users", user!.uid), {
+          "providerDetails.totalJobs": increment(1),
+          "providerDetails.earnings": increment(earnedAmount)
+        });
+
+        toast({
+          title: "Job Complete! 💰",
+          description: `₹${earnedAmount} added to your earnings`,
+        });
+      } else {
+        // Waiting for user
+        toast({
+          title: "Confirmed! ⏳",
+          description: "Waiting for customer to confirm completion.",
+        });
+      }
     } catch (error) {
       console.error("Error completing job:", error);
     }
@@ -355,8 +552,15 @@ export default function ProviderDashboard() {
                   variant="gradient"
                   className="w-full mt-3 h-12"
                   onClick={() => {
+                    console.log('=== PROVIDER DASHBOARD: NAVIGATE TO USER CLICKED ===');
+                    console.log('activeRequest.userLocation:', JSON.stringify(activeRequest.userLocation, null, 2));
+
                     const { lat, lng } = activeRequest.userLocation;
+                    console.log('Opening Google Maps with:');
+                    console.log('  Destination Lat:', lat);
+                    console.log('  Destination Lng:', lng);
                     const url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
+                    console.log('  Full URL:', url);
                     window.open(url, '_blank');
                   }}
                 >
@@ -365,11 +569,11 @@ export default function ProviderDashboard() {
                 </Button>
 
                 <Button
-                  variant="success"
-                  className="w-full mt-3"
+                  className={`w-full mt-3 h-12 text-lg font-bold shadow-lg ${isProviderConfirmed ? 'bg-green-100 text-green-700 hover:bg-green-200' : 'bg-success hover:bg-green-600 text-white'}`}
                   onClick={handleCompleteJob}
+                  disabled={isProviderConfirmed}
                 >
-                  Mark as Complete ✓
+                  {isProviderConfirmed ? "Waiting for Customer... ⏳" : "Mark as Complete ✓"}
                 </Button>
               </div>
             )}
@@ -408,22 +612,42 @@ export default function ProviderDashboard() {
                         <span className="truncate">{request.userLocation.address}</span>
                       </div>
 
+                      {/* Price Quote Input */}
+                      <div className="mb-4">
+                        <label className="text-sm font-medium text-foreground mb-2 block">Your Price Quote (₹)</label>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            placeholder="Enter amount"
+                            value={quotePrices[request.id] || ''}
+                            onChange={(e) => setQuotePrices(prev => ({ ...prev, [request.id]: e.target.value }))}
+                            className="flex-1 px-3 py-2 rounded-lg border border-input bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                            min="1"
+                          />
+                        </div>
+                      </div>
+
                       <div className="flex gap-3">
                         <Button
                           variant="outline"
                           className="flex-1"
                           onClick={() => handleRejectRequest(request)}
+                          disabled={isSubmittingQuote}
                         >
                           <XCircle className="w-4 h-4 mr-2" />
-                          Reject
+                          Skip
                         </Button>
                         <Button
                           variant="gradient"
                           className="flex-1"
-                          onClick={() => handleAcceptRequest(request)}
+                          onClick={() => handleSubmitQuote(request)}
+                          disabled={isSubmittingQuote || !quotePrices[request.id]}
                         >
-                          <CheckCircle2 className="w-4 h-4 mr-2" />
-                          Accept
+                          {isSubmittingQuote ? (
+                            <><Clock className="w-4 h-4 mr-2 animate-spin" />Sending...</>
+                          ) : (
+                            <><IndianRupee className="w-4 h-4 mr-2" />Send Quote</>
+                          )}
                         </Button>
                       </div>
                     </div>
@@ -465,11 +689,11 @@ export default function ProviderDashboard() {
                         <div>
                           <p className="font-medium text-foreground">{job.userName}</p>
                           <p className="text-sm text-muted-foreground">
-                            {job.serviceType ? job.serviceType.replace(/-/g, ' ') : 'Service'} • {job.completedAt?.toDate().toLocaleDateString()}
+                            {job.serviceType ? job.serviceType.replace(/-/g, ' ') : 'Service'} • {(job.completedAt as any)?.toDate?.()?.toLocaleDateString() || 'Recent'}
                           </p>
                         </div>
                       </div>
-                      <span className="font-semibold text-success">+₹350</span>
+                      <span className="font-semibold text-success">+₹{(job as any).agreedPrice || 350}</span>
                     </div>
                   ))}
                 </div>
@@ -481,10 +705,10 @@ export default function ProviderDashboard() {
             </div>
           </div>
         </div>
-      </div>
+      </div >
 
       {/* Map Modal */}
-      <Dialog open={showMapModal} onOpenChange={setShowMapModal}>
+      < Dialog open={showMapModal} onOpenChange={setShowMapModal} >
         <DialogContent className="max-w-lg p-0 overflow-hidden">
           <DialogHeader className="p-4 pb-2">
             <DialogTitle>Customer Location</DialogTitle>
@@ -527,17 +751,19 @@ export default function ProviderDashboard() {
             </Button>
           </div>
         </DialogContent>
-      </Dialog>
+      </Dialog >
 
       {/* Chat Window */}
-      {showChat && activeRequest && (
-        <ChatWindow
-          requestId={activeRequest.id}
-          currentUser={{ uid: user!.uid, name: user!.providerDetails?.shopName || 'Provider' }}
-          recipientName={activeRequest.userName}
-          onClose={() => setShowChat(false)}
-        />
-      )}
+      {
+        showChat && activeRequest && (
+          <ChatWindow
+            requestId={activeRequest.id}
+            currentUser={{ uid: user!.uid, name: user!.providerDetails?.shopName || 'Provider' }}
+            recipientName={activeRequest.userName}
+            onClose={() => setShowChat(false)}
+          />
+        )
+      }
     </>
   );
 }

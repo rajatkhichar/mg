@@ -118,9 +118,7 @@ export default function LoginPage() {
             <div className="relative bg-gradient-to-br from-primary via-primary to-orange-500 text-white px-6 pt-16 pb-24">
                 <div className="max-w-lg mx-auto text-center">
                     <div className="flex items-center justify-center gap-2 mb-6">
-                        <div className="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center">
-                            <MapPin className="w-8 h-8" />
-                        </div>
+                        <img src="/logo.jpg" alt="MotorGadi" className="w-16 h-16 rounded-2xl shadow-lg" />
                     </div>
                     <h1 className="text-3xl font-bold mb-2">MotorGadi</h1>
                     <p className="text-white/80 text-lg">
