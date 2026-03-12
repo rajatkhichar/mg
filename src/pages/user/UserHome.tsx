@@ -263,7 +263,32 @@ export default function UserHome() {
 
   // Send request to all selected providers
   const handleRequestMultipleProviders = async () => {
-    if (!user || !userLocation || selectedProviderIds.size === 0) return;
+    if (!user) {
+      toast({
+        title: "Login Required",
+        description: "Please login to request a service.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (!userLocation) {
+      toast({
+        title: "Location Missing",
+        description: "We couldn't detect your location. Please enable location services.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (selectedProviderIds.size === 0) {
+      toast({
+        title: "No Providers Selected",
+        description: "Please select at least one provider.",
+        variant: "destructive"
+      });
+      return;
+    }
 
     const selectedProvs = providers.filter(p => selectedProviderIds.has(p.id));
     if (selectedProvs.length === 0) return;
@@ -308,7 +333,25 @@ export default function UserHome() {
   };
 
   const handleRequestService = async (provider: ServiceProvider) => {
-    if (!user || !userLocation) return;
+    if (!user) {
+      console.error("Attempted request without user");
+      toast({
+        title: "Login Required",
+        description: "Please login to request a service.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (!userLocation) {
+      console.error("Attempted request without location");
+      toast({
+        title: "Location Missing",
+        description: "We couldn't detect your location. Please check your location settings.",
+        variant: "destructive"
+      });
+      return;
+    }
 
     console.log('=== USER HOME: CREATING SERVICE REQUEST ===');
     console.log('User ID:', user.uid);
@@ -350,6 +393,7 @@ export default function UserHome() {
       const docRef = await addDoc(collection(db, "requests"), requestData);
 
       console.log('Request created with ID:', docRef.id);
+      console.log('Targeted Provider ID:', provider.id);
 
       setCurrentRequestId(docRef.id);
 
@@ -473,6 +517,7 @@ export default function UserHome() {
         providerId: quote.providerId,
         providerName: quote.providerName,
         providerPhone: quote.providerPhone,
+        providerCurrentLocation: quote.location || { lat: 0, lng: 0 },
         acceptedQuoteId: quote.id,
         agreedPrice: Number(quote.price) // Explicitly cast to number
       });
@@ -489,7 +534,7 @@ export default function UserHome() {
         rating: 5,
         totalJobs: 0,
         earnings: 0,
-        location: { lat: 0, lng: 0 }, // Will be updated by provider
+        location: quote.location || { lat: 0, lng: 0 },
         isApproved: true
       });
 
@@ -920,6 +965,17 @@ export default function UserHome() {
 
                       if (selectedProvider?.location) {
                         const { lat, lng } = selectedProvider.location;
+
+                        // Defensive check for 0,0
+                        if (lat === 0 && lng === 0) {
+                          toast({
+                            title: "Location Unavailable",
+                            description: "Provider's live location is not yet active. Please wait or call them.",
+                            variant: "destructive"
+                          });
+                          return;
+                        }
+
                         console.log('Opening Google Maps with:');
                         console.log('  Destination Lat:', lat);
                         console.log('  Destination Lng:', lng);

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { MapPin, Mail, User, ArrowRight, Lock, Phone } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { auth } from '@/lib/firebase';
 import { fetchAddress } from '@/components/MapUtils';
 
 export default function LoginPage() {
@@ -66,9 +67,6 @@ export default function LoginPage() {
         }
 
         setIsLoading(true);
-
-        setIsLoading(true);
-
         try {
             if (isLogin) {
                 await login(email, password);
@@ -91,20 +89,37 @@ export default function LoginPage() {
                 navigate('/user/home');
             }
         } catch (error: any) {
-            console.error("Auth Error:", error);
+            console.error("Auth Error Status:", error);
 
             let errorMessage = "Something went wrong. Please try again.";
-            if (error.code === 'auth/invalid-credential') {
-                errorMessage = "Email or Password galat hai.";
+            const projectId = auth.app.options.projectId;
+
+            if (error.code === 'auth/invalid-credential' || error.code === 'auth/wrong-password') {
+                errorMessage = "Email ya Password galat hai. Dobara check karein.";
+            } else if (error.code === 'auth/user-not-found') {
+                errorMessage = "Yeh email registered nahi hai. Pehle account banayein.";
             } else if (error.code === 'auth/email-already-in-use') {
-                errorMessage = "Yeh email pehle se registered hai.";
+                errorMessage = "Yeh email pehle se registered hai. Login karein ya aur email use karein.";
             } else if (error.code === 'auth/weak-password') {
-                errorMessage = "Password thoda strong rakhein (min 6 chars).";
+                errorMessage = "Password thoda strong rakhein (minimum 6 characters).";
+            } else if (error.code === 'auth/network-request-failed') {
+                errorMessage = "Network error! Internet connection check karein.";
+            } else if (error.code === 'auth/too-many-requests') {
+                errorMessage = "Bahut zyada attempts! Thodi der baad try karein.";
+            } else if (error.code === 'auth/invalid-email') {
+                errorMessage = "Email address sahi format mein nahi hai.";
+            } else if (error.code) {
+                errorMessage = `Error: ${error.code}. Project: ${projectId}.`;
             }
 
             toast({
                 title: "Authentication Failed",
-                description: errorMessage,
+                description: (
+                    <div className="flex flex-col gap-1">
+                        <p>{errorMessage}</p>
+                        <p className="text-[10px] opacity-50 font-mono">ID: {projectId}</p>
+                    </div>
+                ),
                 variant: "destructive"
             });
         } finally {
@@ -134,7 +149,7 @@ export default function LoginPage() {
             {/* Login Form */}
             <div className="flex-1 px-6 -mt-12 relative z-10">
                 <div className="max-w-lg mx-auto">
-                    <div className="card-elevated p-6">
+                    <div className="card-elevated p-6 pb-2">
                         <h2 className="text-xl font-bold text-center mb-6 text-foreground">
                             {isLogin ? 'Login' : 'Create Account'}
                         </h2>
@@ -194,8 +209,11 @@ export default function LoginPage() {
                                         type="email"
                                         placeholder="yourname@email.com"
                                         value={email}
-                                        onChange={(e) => setEmail(e.target.value)}
+                                        onChange={(e) => setEmail(e.target.value.trim().toLowerCase())}
                                         className="pl-10 h-12"
+                                        autoComplete="email"
+                                        autoCapitalize="none"
+                                        inputMode="email"
                                         required
                                     />
                                 </div>
@@ -213,6 +231,7 @@ export default function LoginPage() {
                                         value={password}
                                         onChange={(e) => setPassword(e.target.value)}
                                         className="pl-10 h-12"
+                                        autoComplete={isLogin ? 'current-password' : 'new-password'}
                                         required
                                         minLength={6}
                                     />
@@ -248,9 +267,11 @@ export default function LoginPage() {
                             </p>
                         </div>
 
-                        <p className="text-xs text-center text-muted-foreground mt-6">
-                            By continuing, you agree to our Terms of Service
-                        </p>
+                        <div className="mt-8 flex flex-col items-center gap-1 border-t pt-4">
+                            <p className="text-[8px] font-mono text-muted-foreground tracking-tighter uppercase">
+                                Connected Project: {auth.app.options.projectId}
+                            </p>
+                        </div>
                     </div>
                 </div>
             </div>

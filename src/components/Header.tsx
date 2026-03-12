@@ -46,7 +46,10 @@ export function Header({ title = 'MotorGadi' }: HeaderProps) {
         {/* Sidebar Menu (Three lines) */}
         <Sidebar />
 
-        <div className="flex items-center gap-2">
+        <div
+          className="flex items-center gap-2 cursor-pointer"
+          onClick={() => navigate('/')}
+        >
           <img src="/logo.jpg" alt="MotorGadi" className="w-8 h-8 rounded-lg" />
           <h1 className="text-xl font-bold bg-gradient-to-r from-primary to-orange-400 bg-clip-text text-transparent">
             {title}

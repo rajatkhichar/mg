@@ -63,6 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     if (docSnap.exists()) {
                         setUser({
                             uid: currentUser.uid,
+                            email: currentUser.email || '',
                             ...docSnap.data() as any
                         });
                     } else {
@@ -75,6 +76,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     }
                 } catch (error) {
                     console.error("Error fetching user data:", error);
+                    // Even if Firestore fails, keep the user logged in with basic info
+                    setUser({
+                        uid: currentUser.uid,
+                        email: currentUser.email || '',
+                        name: currentUser.displayName || 'User',
+                    });
                 }
             } else {
                 setUser(null);
@@ -87,35 +94,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const login = async (email: string, pass: string) => {
         try {
+            console.log("Attempting login for:", email);
             await signInWithEmailAndPassword(auth, email, pass);
+            console.log("Login successful!");
         } catch (error: any) {
-            console.error("Login Check:", error);
+            console.error("Login Error:", { code: error.code, message: error.message });
             throw error;
         }
     };
 
     const signup = async (email: string, pass: string, name: string, role: string, location?: { lat: number; lng: number; address?: string }, phone?: string) => {
         try {
-            const userCredential = await createUserWithEmailAndPassword(auth, email, pass);
-            const user = userCredential.user;
+            console.log("Attempting signup for:", email, "Role:", role);
 
-            // Create user document in Firestore
+            // Step 1: Create Firebase Auth account
+            const userCredential = await createUserWithEmailAndPassword(auth, email, pass);
+            const authUser = userCredential.user;
+            console.log("Auth user created:", authUser.uid);
+
+            // Step 2: Prepare user data
             const userData = {
-                uid: user.uid,
-                email: user.email,
+                uid: authUser.uid,
+                email: authUser.email || email,
                 name: name,
                 role: role,
                 createdAt: new Date().toISOString(),
-                ...(location && { location }), // Add location if provided
-                ...(phone && { phone }) // Add phone if provided
+                ...(location && { location }),
+                ...(phone && { phone })
             };
 
-            await setDoc(doc(db, "users", user.uid), userData);
+            // Step 3: Write to Firestore (non-blocking — Auth is already done)
+            try {
+                console.log("Writing user data to Firestore...");
+                await setDoc(doc(db, "users", authUser.uid), userData);
+                console.log("Firestore document created successfully!");
+            } catch (firestoreError: any) {
+                // Firestore write failed — but Auth account was created successfully
+                // Don't block the user — they can still use the app
+                console.warn("Firestore write failed (rules issue?):", firestoreError?.code, firestoreError?.message);
+            }
 
-            // Set local state immediately for responsiveness
+            // Step 4: Set local state — user is logged in
             setUser(userData as User);
+
         } catch (error: any) {
-            console.error("Signup Check:", error);
+            // Only Auth errors reach here (Firestore errors are caught above)
+            console.error("Signup Auth Error:", { code: error.code, message: error.message });
             throw error;
         }
     };
@@ -124,7 +148,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         try {
             await signOut(auth);
             setUser(null);
-            localStorage.clear(); // Clear local storage too just in case
+            localStorage.clear();
         } catch (error) {
             console.error("Logout Error:", error);
         }

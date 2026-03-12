@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useApp } from '@/context/AppContext';
 import { ServiceRequest, RequestStatus } from '@/types';
 import { MapView } from '@/components/MapView';
@@ -49,6 +49,8 @@ export default function ProviderDashboard() {
   const [quotePrices, setQuotePrices] = useState<Record<string, string>>({});
   const [isSubmittingQuote, setIsSubmittingQuote] = useState(false);
   const [isProviderConfirmed, setIsProviderConfirmed] = useState(false);
+  const [lastKnownLocation, setLastKnownLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [gpsStatus, setGpsStatus] = useState<'tracking' | 'error' | 'idle'>('idle');
   const [recentJobs, setRecentJobs] = useState<ServiceRequest[]>([]);
   const [dashboardStats, setDashboardStats] = useState({
     todayEarnings: 0,
@@ -64,6 +66,39 @@ export default function ProviderDashboard() {
     if (user?.providerDetails?.availability !== undefined) {
       setIsAvailable(user.providerDetails.availability);
     }
+  }, [user]);
+
+  // Background Location Tracking
+  useEffect(() => {
+    if (!user || user.role !== 'provider') return;
+
+    const updateLocation = () => {
+      if (!navigator.geolocation) {
+        setGpsStatus('error');
+        return;
+      }
+
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const newLoc = {
+            lat: position.coords.latitude,
+            lng: position.coords.longitude
+          };
+          setLastKnownLocation(newLoc);
+          setGpsStatus('tracking');
+          console.log("ProviderDashboard: Background GPS updated:", newLoc);
+        },
+        (error) => {
+          console.warn("ProviderDashboard: GPS tracking error:", error);
+          setGpsStatus('error');
+        },
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    };
+
+    updateLocation();
+    const interval = setInterval(updateLocation, 120000); // Update every 2 mins
+    return () => clearInterval(interval);
   }, [user]);
 
   const toggleAvailability = async (checked: boolean) => {
@@ -110,24 +145,31 @@ export default function ProviderDashboard() {
     };
 
     const unsub1 = onSnapshot(q1, (snapshot) => {
+      console.log(`ProviderDashboard: q1 (single-provider) updated, found ${snapshot.docs.length} docs`);
       q1Results = snapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data(),
         createdAt: doc.data().createdAt?.toDate() || new Date()
       } as ServiceRequest));
       mergeAndUpdate();
+    }, (error) => {
+      console.error("ProviderDashboard: Error in q1 listener:", error);
     });
 
     const unsub2 = onSnapshot(q2, (snapshot) => {
+      console.log(`ProviderDashboard: q2 (multi-provider) updated, found ${snapshot.docs.length} docs`);
       q2Results = snapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data(),
         createdAt: doc.data().createdAt?.toDate() || new Date()
       } as ServiceRequest));
       mergeAndUpdate();
+    }, (error) => {
+      console.error("ProviderDashboard: Error in q2 listener:", error);
     });
 
     return () => {
+      console.log("ProviderDashboard: Cleaning up request listeners");
       unsub1();
       unsub2();
     };
@@ -145,6 +187,7 @@ export default function ProviderDashboard() {
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
       if (!snapshot.empty) {
+        console.log("ProviderDashboard: Found active job:", snapshot.docs[0].id);
         const doc = snapshot.docs[0];
         const data = doc.data();
         setActiveRequest({
@@ -156,8 +199,11 @@ export default function ProviderDashboard() {
         // Update confirmation state from server
         setIsProviderConfirmed(!!data.providerConfirmedComplete);
       } else {
+        console.log("ProviderDashboard: No active job found");
         setActiveRequest(null);
       }
+    }, (error) => {
+      console.error("ProviderDashboard: Error in active job listener:", error);
     });
 
     return () => unsubscribe();
@@ -224,41 +270,20 @@ export default function ProviderDashboard() {
       console.log('Request userLocation:', JSON.stringify(request.userLocation, null, 2));
 
       // Get provider's current GPS location for real-time navigation
-      let providerCurrentLocation = { lat: 0, lng: 0 };
-      console.log('Attempting to get provider current GPS...');
+      let providerCurrentLocation = lastKnownLocation || user?.providerDetails?.location || { lat: 0, lng: 0 };
 
-      if (navigator.geolocation) {
+      if (navigator.geolocation && !lastKnownLocation) {
         try {
           const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-            navigator.geolocation.getCurrentPosition(resolve, reject, {
-              enableHighAccuracy: true,
-              timeout: 10000
-            });
+            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 3000 });
           });
           providerCurrentLocation = {
             lat: position.coords.latitude,
             lng: position.coords.longitude
           };
-          console.log('SUCCESS: Got provider current GPS!');
-          console.log('Provider Current Lat:', position.coords.latitude);
-          console.log('Provider Current Lng:', position.coords.longitude);
-        } catch (geoError) {
-          console.warn("FAILED: Could not get current GPS, using shop location as fallback:", geoError);
-          // Fallback to provider's registered shop location if GPS fails
-          if (user?.providerDetails?.location) {
-            providerCurrentLocation = {
-              lat: user.providerDetails.location.lat,
-              lng: user.providerDetails.location.lng
-            };
-            console.log('Using SHOP location as fallback:');
-            console.log('Shop Lat:', user.providerDetails.location.lat);
-            console.log('Shop Lng:', user.providerDetails.location.lng);
-          } else {
-            console.log('NO shop location found in user.providerDetails!');
-          }
+        } catch (e) {
+          console.log("Quick GPS check failed for acceptance, using fallback");
         }
-      } else {
-        console.log('Geolocation NOT supported by browser!');
       }
 
       console.log('=== SAVING TO FIRESTORE ===');
@@ -269,6 +294,12 @@ export default function ProviderDashboard() {
         acceptedAt: serverTimestamp(),
         providerCurrentLocation: providerCurrentLocation
       });
+
+      // NEW: Mark provider as BUSY automatically when they accept a job
+      await updateDoc(doc(db, "users", user!.uid), {
+        "providerDetails.availability": false
+      });
+      setIsAvailable(false);
 
       console.log('Request updated successfully in Firestore!');
 
@@ -302,12 +333,27 @@ export default function ProviderDashboard() {
     setIsSubmittingQuote(true);
     try {
       const quoteId = `${user!.uid}_${Date.now()}`;
+      // Get provider's current location for the quote
+      let providerLocation = lastKnownLocation || user?.providerDetails?.location || { lat: 0, lng: 0 };
+
+      if (navigator.geolocation && !lastKnownLocation) {
+        try {
+          const position = await new Promise<GeolocationPosition>((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 3000 });
+          });
+          providerLocation = { lat: position.coords.latitude, lng: position.coords.longitude };
+        } catch (e) {
+          // Fallback already set above
+        }
+      }
+
       const newQuote = {
         id: quoteId,
         providerId: user!.uid,
         providerName: user!.name || user?.providerDetails?.shopName || 'Provider',
         providerPhone: user?.providerDetails?.phone || '',
         price: price,
+        location: providerLocation, // Added location to quote
         submittedAt: new Date(),
         status: 'pending'
       };
@@ -408,11 +454,13 @@ export default function ProviderDashboard() {
           completedAt: serverTimestamp()
         });
 
-        // Update provider earnings/jobs
+        // Update provider earnings/jobs and set back to AVAILABLE
         await updateDoc(doc(db, "users", user!.uid), {
           "providerDetails.totalJobs": increment(1),
-          "providerDetails.earnings": increment(earnedAmount)
+          "providerDetails.earnings": increment(earnedAmount),
+          "providerDetails.availability": true
         });
+        setIsAvailable(true);
 
         toast({
           title: "Job Complete! 💰",
@@ -439,7 +487,19 @@ export default function ProviderDashboard() {
             <div className="flex items-center justify-between mb-4">
               <Sidebar />
               <h1 className="text-xl font-bold">Provider Dashboard</h1>
-              <div className="w-10"></div> {/* Spacer for centering */}
+              <div className="flex items-center gap-2">
+                {gpsStatus === 'tracking' ? (
+                  <div className="bg-green-500/20 text-green-100 text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 border border-green-500/30">
+                    <div className="w-1.5 h-1.5 bg-green-400 rounded-full animate-pulse"></div>
+                    GPS Active
+                  </div>
+                ) : (
+                  <div className="bg-red-500/20 text-red-100 text-[10px] px-2 py-0.5 rounded-full flex items-center gap-1 border border-red-500/30">
+                    <div className="w-1.5 h-1.5 bg-red-400 rounded-full"></div>
+                    GPS Off
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Availability Toggle */}
@@ -450,10 +510,25 @@ export default function ProviderDashboard() {
                   {isAvailable ? 'Available for jobs' : 'Currently Busy'}
                 </span>
               </div>
-              <Switch
-                checked={isAvailable}
-                onCheckedChange={toggleAvailability}
-              />
+              <div className="flex items-center gap-3">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 px-2 text-white/80 hover:text-white hover:bg-white/10"
+                  onClick={() => {
+                    setGpsStatus('idle');
+                    // This will trigger the useEffect to run again or we can manually call updateLocation
+                    window.location.reload(); // Simple way for them to reset permissions/state
+                  }}
+                >
+                  <MapPin className="w-3.5 h-3.5 mr-1" />
+                  Reset GPS
+                </Button>
+                <Switch
+                  checked={isAvailable}
+                  onCheckedChange={toggleAvailability}
+                />
+              </div>
             </div>
           </div>
         </header>
@@ -712,6 +787,9 @@ export default function ProviderDashboard() {
         <DialogContent className="max-w-lg p-0 overflow-hidden">
           <DialogHeader className="p-4 pb-2">
             <DialogTitle>Customer Location</DialogTitle>
+            <DialogDescription className="sr-only">
+              Map view of the customer's requested service location.
+            </DialogDescription>
           </DialogHeader>
           {activeRequest && (
             <div className="px-4 pb-2">

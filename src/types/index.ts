@@ -20,6 +20,7 @@ export interface Quote {
   providerName: string;
   providerPhone: string;
   price: number;
+  location?: Location; // Added location to quote
   message?: string;
   submittedAt: Date;
   status: 'pending' | 'accepted' | 'rejected';
